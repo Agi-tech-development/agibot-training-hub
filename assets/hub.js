@@ -5,7 +5,7 @@
   'use strict';
 
   var RESERVED = ['entries', 'groups', 'settings', 'how-to-use'];
-  var state = { site: {}, groups: [], filter: 'all', query: '', route: '', anchor: '', sheetUrl: '', notice: '' };
+  var state = { site: {}, groups: [], filter: 'all', query: '', route: '', anchor: '', sheetUrl: '', notice: '', open: {}, cols: [] };
   var inGas = typeof google !== 'undefined' && google.script && google.script.run;
   var $ = function (id) { return document.getElementById(id); };
 
@@ -83,6 +83,18 @@
     return [line(rows[0]), '|' + new Array(n + 1).join('---|')].concat(rows.slice(1).map(line)).join('\n');
   }
 
+  /* Checklist cell: one item per line, "[ ] to do" or "[x] done". */
+  function parseChecklist(text) {
+    return String(text || '').split(/\n+/).map(function (l) { return l.trim(); }).filter(Boolean).map(function (l) {
+      var m = /^(?:[-*]\s*)?\[\s*([xX]?)\s*\]\s*(.*)$/.exec(l);
+      return m ? { done: !!m[1], text: m[2] } : { done: false, text: l.replace(/^[-*]\s+/, '') };
+    });
+  }
+
+  function checklistText(list) {
+    return list.map(function (c) { return (c.done ? '[x] ' : '[ ] ') + c.text; }).join('\n');
+  }
+
   function buildGroups(data) {
     var tabs = {};
     Object.keys(data.tabs || {}).forEach(function (name) { tabs[slug(name)] = data.tabs[name]; });
@@ -93,6 +105,7 @@
       if (k) state.site[k.toLowerCase()] = col(r, 'value');
     });
     state.sheetUrl = data.url || '';
+    state.cols = ((tabs.entries || [])[0] || []).map(function (h) { return String(h).trim().toLowerCase(); });
 
     var groups = tabRows(tabs.groups).map(function (g) {
       var title = col(g, 'title', 'group', 'name');
@@ -122,11 +135,12 @@
       it.answer = col(r, 'answer');
       it.links = col(r, 'links / videos', 'links', 'materials');
       it.notes = col(r, 'notes');
+      it.checklist = parseChecklist(col(r, 'checklist'));
       ['priority', 'model', 'from', 'tags', 'updated'].forEach(function (k) { if (r[k]) it.meta[k] = r[k]; });
       it.status = (r.status || '').toLowerCase();
       if (['open', 'answered', 'info'].indexOf(it.status) === -1) it.status = it.answer ? 'answered' : 'open';
       it.id = slug(title);
-      it.text = [title, it.details, it.answer, it.links, it.notes, Object.keys(it.meta).map(function (k) { return it.meta[k]; }).join(' ')].join(' ').toLowerCase();
+      it.text = [title, it.details, it.answer, it.links, it.notes, col(r, 'checklist'), Object.keys(it.meta).map(function (k) { return it.meta[k]; }).join(' ')].join(' ').toLowerCase();
       g.items.push(it);
     });
     return groups;
@@ -177,6 +191,12 @@
   function itemBodyHtml(it) {
     var html = '';
     if (it.details) html += renderMarkdown(it.details);
+    if (it.checklist.length) {
+      html += '<div class="checklist"><h4>Checklist</h4><ul>' + it.checklist.map(function (c, i) {
+        return '<li class="' + (c.done ? 'done' : '') + '"><label><input type="checkbox" data-check="' + it.row + ':' + i + '"' +
+          (c.done ? ' checked' : '') + (canEdit() ? '' : ' disabled') + '><span>' + esc(c.text) + '</span></label></li>';
+      }).join('') + '</ul></div>';
+    }
     if (it.answer) html += '<div class="answer"><h4>Answer</h4>' + renderMarkdown(it.answer) + '</div>';
     if (it.links) html += '<div class="links"><h4>Links, videos, materials</h4>' + renderMarkdown(linksMarkdown(it.links)) + '</div>';
     if (it.notes) html += '<div class="notes"><h4>Notes</h4>' + renderMarkdown(it.notes) + '</div>';
@@ -199,20 +219,23 @@
       });
     });
     var prio = /^(high|top|1|yes|x)$/i.test(it.meta.priority || '') ? '<span class="pill prio">Priority</span> ' : '';
-    return '<article class="card s-' + it.status + '" data-row="' + it.row + '" id="' + esc(g.id + '--' + it.id) + '">' +
+    var done = it.checklist.filter(function (c) { return c.done; }).length;
+    var progress = it.checklist.length ? '<span class="pill check' + (done === it.checklist.length ? ' all' : '') + '" data-progress="' + it.row + '">' + done + '/' + it.checklist.length + '</span> ' : '';
+    var isOpen = !!state.open[it.row] || !!state.query;
+    return '<article class="card s-' + it.status + (isOpen ? '' : ' collapsed') + '" data-row="' + it.row + '" id="' + esc(g.id + '--' + it.id) + '">' +
       (showGroup ? '<div class="group-label"><a href="#/' + esc(g.id) + '">' + esc(g.title) + '</a></div>' : '') +
-      '<div class="card-head"><h3><a href="#/' + esc(g.id) + '/' + esc(it.id) + '">' + esc(it.title) + '</a></h3>' +
-      '<span>' + prio + '<span class="pill ' + it.status + '">' + it.status + '</span></span></div>' +
-      (meta ? '<div class="meta">' + meta + '</div>' : '') +
+      '<div class="card-head" data-toggle="' + it.row + '" role="button" tabindex="0" aria-expanded="' + isOpen + '"><h3>' + esc(it.title) + '</h3>' +
+      '<span class="head-right">' + progress + prio + '<span class="pill ' + it.status + '">' + it.status + '</span><span class="chev" aria-hidden="true"></span></span></div>' +
+      '<div class="card-main">' + (meta ? '<div class="meta">' + meta + '</div>' : '') +
       '<div class="body">' + itemBodyHtml(it) + '</div>' +
       (canEdit() ? '<div class="card-actions"><button class="btn btn-light btn-sm" data-edit="' + it.row + '">' + (it.answer ? 'Edit' : 'Write answer / edit') + '</button></div>' : '') +
-      '</article>';
+      '</div></article>';
   }
 
   function filtersHtml() {
     return '<div class="filters">' + [['all', 'All'], ['open', 'Open'], ['answered', 'Answered'], ['info', 'Info']].map(function (f) {
       return '<button class="chip-btn' + (state.filter === f[0] ? ' on' : '') + '" data-filter="' + f[0] + '">' + f[1] + '</button>';
-    }).join('') + '</div>';
+    }).join('') + '<span class="spacer"></span><button class="chip-btn" data-expand="1">Expand all</button><button class="chip-btn" data-expand="0">Collapse all</button></div>';
   }
 
   function countOpen(g) { return g.items.filter(function (i) { return i.status === 'open'; }).length; }
@@ -262,7 +285,7 @@
       });
       html += '<div class="group-head"><h2>' + (searching ? 'Search: \u201c' + esc(state.query) + '\u201d' : 'All open questions') + '</h2></div>';
       html += '<div class="intro"><p>' + count + (searching ? ' matching entries across all groups.' : ' open questions across all groups. Write the answer into the sheet and the question moves to Answered.') + '</p></div>';
-      if (searching) html += filtersHtml();
+      html += searching ? filtersHtml() : '<div class="filters"><span class="spacer"></span><button class="chip-btn" data-expand="1">Expand all</button><button class="chip-btn" data-expand="0">Collapse all</button></div>';
       html += cards || '<div class="empty">Nothing here.</div>';
       state.filter = saved;
       renderSidebar(searching ? '' : 'open');
@@ -277,10 +300,15 @@
       html += g.items.filter(matches).map(function (it) { return cardHtml(g, it, false); }).join('') || '<div class="empty">No entries match this filter.</div>';
       renderSidebar(g.id);
     }
+    if (state.anchor) {
+      state.groups.forEach(function (g) {
+        if (g.id === route) g.items.forEach(function (it) { if (it.id === state.anchor) state.open[it.row] = true; });
+      });
+    }
     main.innerHTML = html;
     if (state.anchor) {
       var el = document.getElementById(route + '--' + state.anchor);
-      if (el) el.scrollIntoView();
+      if (el) { el.classList.remove('collapsed'); el.scrollIntoView(); }
     }
   }
 
@@ -328,6 +356,9 @@
       field('Group', 'group', r.group || groupTitle, 'select', { options: groups }) +
       field('Answer', 'answer', r.answer, 'area', { rows: 5, text: 'What we learned. New lines are kept. Start a line with "- " for a bullet point.' }) +
       field('Links, videos, materials', 'links / videos', col(r, 'links / videos', 'links', 'materials'), 'area', { rows: 3, text: 'One per line. "Name: https://..." gives it a name. YouTube and .mp4 links become players. For files, paste a Google Drive share link.' }) +
+      (state.cols.indexOf('checklist') !== -1
+        ? field('Checklist', 'checklist', it ? checklistText(it.checklist) : '', 'area', { rows: 3, text: 'One item per line. Tick items off on the card. "[x]" in front marks an item as done.' })
+        : '<p class="f wide form-hint">To use checklists, add a column named <b>Checklist</b> to the Entries tab of the sheet, then press Refresh.</p>') +
       field('Question details', 'details', r.details, 'area', { rows: 4 }) +
       field('Notes', 'notes', r.notes, 'area', { rows: 2 }) +
       field('Status', 'status', (r.status || '').toLowerCase(), 'select', { options: statuses }) +
@@ -345,6 +376,8 @@
     var card = f && document.querySelector('.card[data-row="' + row + '"]');
     if (!card) return;
     state.editing = true;
+    state.open[row] = true;
+    card.classList.remove('collapsed');
     card.querySelector('.body').innerHTML = formHtml(f.it, f.g.title);
     var actions = card.querySelector('.card-actions');
     if (actions) actions.remove();
@@ -365,18 +398,61 @@
     Array.prototype.forEach.call(form.elements, function (el) { if (el.name) values[el.name] = el.value.trim(); });
     var msg = form.querySelector('.form-msg');
     if (!values['question / title']) { msg.textContent = 'Please write a title.'; return; }
+    if (values.checklist !== undefined) values.checklist = checklistText(parseChecklist(values.checklist));
     var d = new Date();
     values.updated = d.getFullYear() + '-' + ('0' + (d.getMonth() + 1)).slice(-2) + '-' + ('0' + d.getDate()).slice(-2);
     var f = row ? findItem(row) : null;
     if (values.answer && values.status === 'open' && f && !f.it.answer) values.status = 'answered';
     var btn = form.querySelector('button[type="submit"]');
     btn.disabled = true; msg.textContent = 'Saving\u2026';
-    saveEntry(row, values, f ? f.it.title : null).then(function () {
+    saveEntry(row, values, f ? f.it.title : null).then(function (savedRow) {
       state.editing = false;
+      if (savedRow) state.open[savedRow] = true;
       return load();
     }).catch(function (e) {
       btn.disabled = false;
       msg.textContent = 'Not saved: ' + e.message;
+    });
+  }
+
+  function toggleCard(row) {
+    var card = document.querySelector('.card[data-row="' + row + '"]');
+    if (!card || card.querySelector('.edit-form')) return;
+    var nowOpen = card.classList.contains('collapsed');
+    card.classList.toggle('collapsed', !nowOpen);
+    state.open[row] = nowOpen;
+    var head = card.querySelector('.card-head');
+    if (head) head.setAttribute('aria-expanded', String(nowOpen));
+  }
+
+  function expandAll(on) {
+    document.querySelectorAll('.card[data-row]').forEach(function (card) {
+      if (card.querySelector('.edit-form')) return;
+      state.open[card.getAttribute('data-row')] = on;
+      card.classList.toggle('collapsed', !on);
+    });
+  }
+
+  function toggleCheck(box) {
+    var parts = box.getAttribute('data-check').split(':');
+    var f = findItem(parts[0]);
+    var c = f && f.it.checklist[Number(parts[1])];
+    if (!c) return;
+    c.done = box.checked;
+    box.closest('li').classList.toggle('done', c.done);
+    var text = checklistText(f.it.checklist);
+    f.it.raw.checklist = text;
+    var done = f.it.checklist.filter(function (x) { return x.done; }).length;
+    document.querySelectorAll('[data-progress="' + f.it.row + '"]').forEach(function (p) {
+      p.textContent = done + '/' + f.it.checklist.length;
+      p.classList.toggle('all', done === f.it.checklist.length);
+    });
+    box.disabled = true;
+    saveEntry(f.it.row, { checklist: text }, f.it.title).then(function () { box.disabled = false; }).catch(function (e) {
+      c.done = !c.done; box.checked = c.done; box.disabled = false;
+      box.closest('li').classList.toggle('done', c.done);
+      state.notice = 'Checklist not saved: ' + e.message;
+      render();
     });
   }
 
@@ -415,12 +491,24 @@
       if (!t) return;
       var b = t.closest('[data-filter]');
       if (b) { state.editing = false; state.filter = b.getAttribute('data-filter'); render(); return; }
+      b = t.closest('[data-expand]');
+      if (b) { expandAll(b.getAttribute('data-expand') === '1'); return; }
+      b = t.closest('[data-toggle]');
+      if (b) { toggleCard(b.getAttribute('data-toggle')); return; }
       b = t.closest('[data-edit]');
       if (b) { openEdit(b.getAttribute('data-edit')); return; }
       b = t.closest('[data-new]');
       if (b) { openNew(b.getAttribute('data-new')); return; }
       b = t.closest('[data-cancel]');
       if (b) { state.editing = false; render(); }
+    });
+    document.addEventListener('change', function (e) {
+      if (e.target.getAttribute && e.target.getAttribute('data-check')) toggleCheck(e.target);
+    });
+    document.addEventListener('keydown', function (e) {
+      if ((e.key === 'Enter' || e.key === ' ') && e.target.getAttribute && e.target.getAttribute('data-toggle')) {
+        e.preventDefault(); toggleCard(e.target.getAttribute('data-toggle'));
+      }
     });
     document.addEventListener('submit', function (e) {
       if (e.target.classList && e.target.classList.contains('edit-form')) { e.preventDefault(); submitForm(e.target); }
