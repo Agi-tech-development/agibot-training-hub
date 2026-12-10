@@ -2,7 +2,7 @@
 
 This repository holds only the design and page code of the Agitech training hub. **It contains no content.** All questions, answers, links and notes live in a private Google Sheet, and the page is served by an Apps Script web app attached to that sheet, behind Google sign-in. Only people the sheet is shared with can open it.
 
-Do not commit content, contacts, credentials or the web app link here.
+Do not commit content, contacts or credentials here. `index.html` only redirects to the web app, which requires Google sign-in.
 
 ## How it fits together
 
