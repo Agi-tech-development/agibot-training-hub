@@ -206,6 +206,19 @@ mark { background: #ffe9a8; padding: 0 2px; border-radius: 3px; }
 .checklist li.done span { color: var(--muted); text-decoration: line-through; }
 .form-hint { font-size: 13.5px; color: var(--muted); margin: 0; }
 
+.card-actions { gap: 8px; }
+.subs { list-style: none; padding: 0 !important; margin: 10px 0; }
+.subs li { margin: 0 0 8px; padding: 8px 12px; border: 1px solid var(--line-soft); border-left: 3px solid #e0a030; border-radius: var(--radius-sm); background: var(--cloud-soft); }
+.subs li.has-a { border-left-color: var(--ok); }
+.sq p, .sa p { margin: 0; }
+.sq { font-weight: 500; color: var(--ink); }
+.sa { margin-top: 6px; padding: 6px 10px; background: #edf7f1; border: 1px solid #cfe8d9; border-radius: 6px; }
+.answer-form .ctx { color: var(--muted); }
+.answer-form .aq { display: block; margin: 0 0 10px; padding: 10px 12px; border: 1px solid var(--line-soft); border-left: 3px solid #e0a030; border-radius: var(--radius-sm); background: var(--cloud-soft); }
+.answer-form .aq.main { border-left-color: var(--blue); }
+.answer-form textarea { display: block; width: 100%; margin-top: 6px; font: inherit; font-size: 15px; line-height: 1.45; padding: 8px 10px; border: 1px solid #cfe8d9; border-radius: 6px; background: #fff; color: var(--ink); resize: vertical; overflow: hidden; }
+.answer-form textarea:focus { outline: 2px solid var(--blue-bright); outline-offset: 0; border-color: transparent; }
+
 /* Footer */
 .site-footer { background: #3b393a; color: #c9c7c8; padding: 22px 0; font-size: 14.5px; }
 .footer-row { display: flex; justify-content: space-between; gap: 16px; flex-wrap: wrap; }

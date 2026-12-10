@@ -95,6 +95,32 @@
     return list.map(function (c) { return (c.done ? '[x] ' : '[ ] ') + c.text; }).join('\n');
   }
 
+  /* Details cell: free text plus sub-questions. A line starting with "- " is a sub-question;
+     "A: ..." lines right under it are its answer. Everything else is plain text. */
+  function parseDetails(text) {
+    var segs = [], cur = null;
+    String(text || '').split('\n').forEach(function (line) {
+      var q = /^\s*(?:[-*\u2022]|\d+[.)])\s+(.*)$/.exec(line);
+      var a = /^\s*A\s*:\s?(.*)$/.exec(line);
+      if (q) { cur = { type: 'q', text: q[1].trim(), answer: '' }; segs.push(cur); return; }
+      if (a && cur && cur.type === 'q') { cur.answer += (cur.answer ? '\n' : '') + a[1]; return; }
+      if (cur && cur.type === 'q' && /^\s{2,}\S/.test(line) && !cur.answer) { cur.text += ' ' + line.trim(); return; }
+      if (!cur || cur.type !== 'text') { cur = { type: 'text', lines: [] }; segs.push(cur); }
+      cur.lines.push(line);
+    });
+    segs.forEach(function (g) { if (g.type === 'text') g.text = g.lines.join('\n'); });
+    return segs;
+  }
+
+  function serializeDetails(segs) {
+    return segs.map(function (g) {
+      if (g.type === 'text') return g.text;
+      return '- ' + g.text + (g.answer ? '\n' + g.answer.split('\n').map(function (l) { return '  A: ' + l; }).join('\n') : '');
+    }).join('\n');
+  }
+
+  function subsOf(it) { return it.segs.filter(function (g) { return g.type === 'q'; }); }
+
   function buildGroups(data) {
     var tabs = {};
     Object.keys(data.tabs || {}).forEach(function (name) { tabs[slug(name)] = data.tabs[name]; });
@@ -133,12 +159,15 @@
       var it = { title: title, meta: {}, row: r._row, raw: r };
       it.details = col(r, 'details', 'description');
       it.answer = col(r, 'answer');
+      it.segs = (r.status || '').toLowerCase() === 'info' ? [{ type: 'text', text: it.details }] : parseDetails(it.details);
       it.links = col(r, 'links / videos', 'links', 'materials');
       it.notes = col(r, 'notes');
       it.checklist = parseChecklist(col(r, 'checklist'));
       ['priority', 'model', 'from', 'tags', 'updated'].forEach(function (k) { if (r[k]) it.meta[k] = r[k]; });
       it.status = (r.status || '').toLowerCase();
-      if (['open', 'answered', 'info'].indexOf(it.status) === -1) it.status = it.answer ? 'answered' : 'open';
+      var subs = subsOf(it);
+      var allSubs = subs.length > 0 && subs.every(function (q) { return q.answer; });
+      if (['open', 'answered', 'info'].indexOf(it.status) === -1) it.status = (it.answer || allSubs) ? 'answered' : 'open';
       it.id = slug(title);
       it.text = [title, it.details, it.answer, it.links, it.notes, col(r, 'checklist'), Object.keys(it.meta).map(function (k) { return it.meta[k]; }).join(' ')].join(' ').toLowerCase();
       g.items.push(it);
@@ -190,14 +219,25 @@
 
   function itemBodyHtml(it) {
     var html = '';
-    if (it.details) html += renderMarkdown(it.details);
+    var inList = false;
+    it.segs.forEach(function (g) {
+      if (g.type === 'q') {
+        if (!inList) { html += '<ul class="subs">'; inList = true; }
+        html += '<li class="' + (g.answer ? 'has-a' : '') + '"><div class="sq">' + renderMarkdown(g.text) + '</div>' +
+          (g.answer ? '<div class="sa">' + renderMarkdown(g.answer) + '</div>' : '') + '</li>';
+      } else {
+        if (inList) { html += '</ul>'; inList = false; }
+        if (g.text.trim()) html += renderMarkdown(g.text);
+      }
+    });
+    if (inList) html += '</ul>';
     if (it.checklist.length) {
       html += '<div class="checklist"><h4>Checklist</h4><ul>' + it.checklist.map(function (c, i) {
         return '<li class="' + (c.done ? 'done' : '') + '"><label><input type="checkbox" data-check="' + it.row + ':' + i + '"' +
           (c.done ? ' checked' : '') + (canEdit() ? '' : ' disabled') + '><span>' + esc(c.text) + '</span></label></li>';
       }).join('') + '</ul></div>';
     }
-    if (it.answer) html += '<div class="answer"><h4>Answer</h4>' + renderMarkdown(it.answer) + '</div>';
+    if (it.answer) html += '<div class="answer"><h4>' + (subsOf(it).length ? 'Overall answer' : 'Answer') + '</h4>' + renderMarkdown(it.answer) + '</div>';
     if (it.links) html += '<div class="links"><h4>Links, videos, materials</h4>' + renderMarkdown(linksMarkdown(it.links)) + '</div>';
     if (it.notes) html += '<div class="notes"><h4>Notes</h4>' + renderMarkdown(it.notes) + '</div>';
     return html || '<p><em>No notes yet.</em></p>';
@@ -221,6 +261,11 @@
     var prio = /^(high|top|1|yes|x)$/i.test(it.meta.priority || '') ? '<span class="pill prio">Priority</span> ' : '';
     var done = it.checklist.filter(function (c) { return c.done; }).length;
     var progress = it.checklist.length ? '<span class="pill check' + (done === it.checklist.length ? ' all' : '') + '" data-progress="' + it.row + '">' + done + '/' + it.checklist.length + '</span> ' : '';
+    var subs = subsOf(it);
+    if (subs.length) {
+      var ans = subs.filter(function (q) { return q.answer; }).length;
+      progress += '<span class="pill check' + (ans === subs.length ? ' all' : '') + '">' + ans + '/' + subs.length + ' answered</span> ';
+    }
     var isOpen = !!state.open[it.row] || !!state.query;
     return '<article class="card s-' + it.status + (isOpen ? '' : ' collapsed') + '" data-row="' + it.row + '" id="' + esc(g.id + '--' + it.id) + '">' +
       (showGroup ? '<div class="group-label"><a href="#/' + esc(g.id) + '">' + esc(g.title) + '</a></div>' : '') +
@@ -228,7 +273,8 @@
       '<span class="head-right">' + progress + prio + '<span class="pill ' + it.status + '">' + it.status + '</span><span class="chev" aria-hidden="true"></span></span></div>' +
       '<div class="card-main">' + (meta ? '<div class="meta">' + meta + '</div>' : '') +
       '<div class="body">' + itemBodyHtml(it) + '</div>' +
-      (canEdit() ? '<div class="card-actions"><button class="btn btn-light btn-sm" data-edit="' + it.row + '">' + (it.answer ? 'Edit' : 'Write answer / edit') + '</button></div>' : '') +
+      (canEdit() ? '<div class="card-actions"><button class="btn btn-light btn-sm" data-edit="' + it.row + '">Edit</button>' +
+        '<button class="btn btn-primary btn-sm" data-answer="' + it.row + '">Answer</button></div>' : '') +
       '</div></article>';
   }
 
@@ -354,12 +400,11 @@
       '<div class="form-grid">' +
       field('Question / title', 'question / title', it ? it.title : '', 'text') +
       field('Group', 'group', r.group || groupTitle, 'select', { options: groups }) +
-      field('Answer', 'answer', r.answer, 'area', { rows: 5, text: 'What we learned. New lines are kept. Start a line with "- " for a bullet point.' }) +
       field('Links, videos, materials', 'links / videos', col(r, 'links / videos', 'links', 'materials'), 'area', { rows: 3, text: 'One per line. "Name: https://..." gives it a name. YouTube and .mp4 links become players. For files, paste a Google Drive share link.' }) +
       (state.cols.indexOf('checklist') !== -1
         ? field('Checklist', 'checklist', it ? checklistText(it.checklist) : '', 'area', { rows: 3, text: 'One item per line. Tick items off on the card. "[x]" in front marks an item as done.' })
-        : '<p class="f wide form-hint">To use checklists, add a column named <b>Checklist</b> to the Entries tab of the sheet, then press Refresh.</p>') +
-      field('Question details', 'details', r.details, 'area', { rows: 4 }) +
+        : '') +
+      field('Question details and sub-questions', 'details', r.details, 'area', { rows: 7, text: 'Start a line with "- " to make it a sub-question with its own answer line. "A:" lines under a sub-question are its answer.' }) +
       field('Notes', 'notes', r.notes, 'area', { rows: 2 }) +
       field('Status', 'status', (r.status || '').toLowerCase(), 'select', { options: statuses }) +
       field('Priority', 'priority', /^(high|top|1|yes|x)$/i.test(r.priority || '') ? 'high' : '', 'select', { options: [['', 'Normal'], ['high', 'High']] }) +
@@ -369,6 +414,74 @@
       '</div><p class="form-warn">No passwords, SSH keys or tokens.</p>' +
       '<div class="form-actions"><button type="submit" class="btn btn-primary">Save</button>' +
       '<button type="button" class="btn btn-light" data-cancel="1">Cancel</button><span class="form-msg"></span></div></form>';
+  }
+
+  function answerFormHtml(it) {
+    var subs = subsOf(it), n = 0, html = '<form class="answer-form" data-row="' + it.row + '">';
+    it.segs.forEach(function (g) {
+      if (g.type === 'text') { if (g.text.trim()) html += '<div class="ctx">' + renderMarkdown(g.text) + '</div>'; return; }
+      html += '<label class="aq"><span class="sq">' + renderMarkdown(g.text) + '</span>' +
+        '<textarea name="sub:' + (n++) + '" rows="1" placeholder="Answer\u2026">' + esc(g.answer) + '</textarea></label>';
+    });
+    html += '<label class="aq main"><span class="sq"><p>' + (subs.length ? 'Overall answer or summary (optional)' : 'Answer') + '</p></span>' +
+      '<textarea name="answer" rows="' + (subs.length ? 2 : 4) + '" placeholder="Answer\u2026">' + esc(it.answer) + '</textarea></label>' +
+      '<label class="aq main"><span class="sq"><p>Links, videos, materials</p></span>' +
+      '<textarea name="links / videos" rows="2" placeholder="One link per line. Name: https://...">' + esc(it.links) + '</textarea></label>' +
+      '<p class="form-warn">No passwords, SSH keys or tokens.</p>' +
+      '<div class="form-actions"><button type="submit" class="btn btn-primary">Save answers</button>' +
+      '<button type="button" class="btn btn-light" data-cancel="1">Cancel</button><span class="form-msg"></span></div></form>';
+    return html;
+  }
+
+  function autoGrow(t) { t.style.height = 'auto'; t.style.height = (t.scrollHeight + 2) + 'px'; }
+
+  function openAnswer(row) {
+    var f = findItem(row);
+    var card = f && document.querySelector('.card[data-row="' + row + '"]');
+    if (!card) return;
+    state.editing = true;
+    state.open[row] = true;
+    card.classList.remove('collapsed');
+    card.querySelector('.body').innerHTML = answerFormHtml(f.it);
+    var actions = card.querySelector('.card-actions');
+    if (actions) actions.remove();
+    var areas = card.querySelectorAll('textarea');
+    Array.prototype.forEach.call(areas, autoGrow);
+    var first = Array.prototype.filter.call(areas, function (t) { return !t.value; })[0] || areas[0];
+    if (first) first.focus();
+  }
+
+  function submitAnswers(form) {
+    var row = Number(form.getAttribute('data-row'));
+    var f = findItem(row);
+    if (!f) return;
+    var it = f.it, subs = subsOf(it);
+    var segs = it.segs.map(function (g) { return g.type === 'q' ? { type: 'q', text: g.text, answer: g.answer } : g; });
+    var qs = segs.filter(function (g) { return g.type === 'q'; });
+    var values = {};
+    Array.prototype.forEach.call(form.elements, function (el) {
+      if (!el.name) return;
+      var m = /^sub:(\d+)$/.exec(el.name);
+      if (m) qs[Number(m[1])].answer = el.value.trim();
+      else values[el.name] = el.value.trim();
+    });
+    if (subs.length) values.details = serializeDetails(segs);
+    var complete = qs.length ? qs.every(function (q) { return q.answer; }) : !!values.answer;
+    var explicit = (it.raw.status || '').toLowerCase();
+    if (explicit === 'open' && complete) values.status = 'answered';
+    if (explicit === 'answered' && !complete && !values.answer) values.status = 'open';
+    var d = new Date();
+    values.updated = d.getFullYear() + '-' + ('0' + (d.getMonth() + 1)).slice(-2) + '-' + ('0' + d.getDate()).slice(-2);
+    var msg = form.querySelector('.form-msg');
+    var btn = form.querySelector('button[type="submit"]');
+    btn.disabled = true; msg.textContent = 'Saving\u2026';
+    saveEntry(row, values, it.title).then(function () {
+      state.editing = false;
+      return load();
+    }).catch(function (e) {
+      btn.disabled = false;
+      msg.textContent = 'Not saved: ' + e.message;
+    });
   }
 
   function openEdit(row) {
@@ -381,7 +494,7 @@
     card.querySelector('.body').innerHTML = formHtml(f.it, f.g.title);
     var actions = card.querySelector('.card-actions');
     if (actions) actions.remove();
-    var a = card.querySelector('textarea[name="answer"]');
+    var a = card.querySelector('input[name="question / title"]');
     if (a) a.focus();
   }
 
@@ -402,7 +515,6 @@
     var d = new Date();
     values.updated = d.getFullYear() + '-' + ('0' + (d.getMonth() + 1)).slice(-2) + '-' + ('0' + d.getDate()).slice(-2);
     var f = row ? findItem(row) : null;
-    if (values.answer && values.status === 'open' && f && !f.it.answer) values.status = 'answered';
     var btn = form.querySelector('button[type="submit"]');
     btn.disabled = true; msg.textContent = 'Saving\u2026';
     saveEntry(row, values, f ? f.it.title : null).then(function (savedRow) {
@@ -495,6 +607,8 @@
       if (b) { expandAll(b.getAttribute('data-expand') === '1'); return; }
       b = t.closest('[data-toggle]');
       if (b) { toggleCard(b.getAttribute('data-toggle')); return; }
+      b = t.closest('[data-answer]');
+      if (b) { openAnswer(b.getAttribute('data-answer')); return; }
       b = t.closest('[data-edit]');
       if (b) { openEdit(b.getAttribute('data-edit')); return; }
       b = t.closest('[data-new]');
@@ -505,6 +619,9 @@
     document.addEventListener('change', function (e) {
       if (e.target.getAttribute && e.target.getAttribute('data-check')) toggleCheck(e.target);
     });
+    document.addEventListener('input', function (e) {
+      if (e.target.tagName === 'TEXTAREA' && e.target.closest('.answer-form')) autoGrow(e.target);
+    });
     document.addEventListener('keydown', function (e) {
       if ((e.key === 'Enter' || e.key === ' ') && e.target.getAttribute && e.target.getAttribute('data-toggle')) {
         e.preventDefault(); toggleCard(e.target.getAttribute('data-toggle'));
@@ -512,6 +629,7 @@
     });
     document.addEventListener('submit', function (e) {
       if (e.target.classList && e.target.classList.contains('edit-form')) { e.preventDefault(); submitForm(e.target); }
+      if (e.target.classList && e.target.classList.contains('answer-form')) { e.preventDefault(); submitAnswers(e.target); }
     });
     $('search').addEventListener('input', function (e) { state.editing = false; state.query = e.target.value.trim().toLowerCase(); render(); });
     $('menu-btn').addEventListener('click', function () { $('sidebar').classList.toggle('show'); });
